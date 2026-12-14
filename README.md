@@ -37,11 +37,6 @@ Com o ambiente virtual ativado e o Ollama em execução:
 ```powershell
 python verificador_noticias.py
 ```
-ou
-```powershell
-python verificador_noticias.py
-```
-
 
 No menu, pode classificar uma notícia introduzida manualmente, analisar uma amostra aleatória do dataset, testar exemplos com temas cruzados ou escolher o modelo.
 
