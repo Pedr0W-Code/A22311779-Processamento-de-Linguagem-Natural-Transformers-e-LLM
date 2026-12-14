@@ -2,12 +2,14 @@ import os
 import re
 import time
 import textwrap
+from typing import Optional
 import requests
 import pandas as pd
 
 # Configuração da ligação ao Ollama e localização dos dados locais.
 OLLAMA_URL = "http://localhost:11434/api/generate"
 MODEL_NAME = "llama3.2:3b"
+AVAILABLE_MODELS = ["llama3.2:3b", "llama3.1:8b"]
 JSONL_PATH = os.path.join("data", "test.jsonl")
 
 # Categorias que o modelo deve utilizar em todas as classificações.
@@ -135,7 +137,10 @@ def normalize_category(raw_text: str) -> str:
     return "Mundo"
 
 
-def ask_ollama(news_text: str, model: str = MODEL_NAME) -> dict:
+def ask_ollama(news_text: str, model: Optional[str] = None) -> dict:
+    if model is None:
+        model = MODEL_NAME
+
     # Constrói instruções obrigando o modelo a responder apenas com uma categoria válida.
     prompt = f"""Classifica a notícia numa ÚNICA categoria entre: Economia, Desporto, Sci/Tech, Mundo.
 Nunca escrevas duas categorias nem explicações. Responde apenas com o nome exato da categoria.
@@ -294,15 +299,33 @@ def option_crossover_tests():
     print(f"\nTaxa de coincidência: {df['Coincide'].mean():.2%} | Tempo médio: {df['Tempo_s'].mean():.3f}s")
 
 
+def option_select_model():
+    global MODEL_NAME
+
+    print("\n=== Selecionar Modelo Ollama ===")
+    for index, model in enumerate(AVAILABLE_MODELS, start=1):
+        print(f"{index} - {model}")
+    print("0 - Cancelar")
+
+    escolha = input("Escolhe um modelo: ").strip()
+    if escolha.isdigit() and 1 <= int(escolha) <= len(AVAILABLE_MODELS):
+        MODEL_NAME = AVAILABLE_MODELS[int(escolha) - 1]
+        print(f"Modelo selecionado: {MODEL_NAME}")
+    elif escolha != "0":
+        print("Opção inválida.")
+
+
 def main_menu():
     # Mantém o menu ativo até o utilizador escolher sair.
     while True:
         print("\n==============================")
         print("       MENU PRINCIPAL         ")
         print("==============================")
+        print(f"Modelo atual: {MODEL_NAME}")
         print("1 - Inserir notícia manualmente")
         print("2 - Analisar dataset AG News (aleatório)")
         print("3 - Testar cruzamento de temas (casos de verificação)")
+        print("4 - Selecionar modelo Ollama")
         print("0 - Sair")
         escolha = input("Escolhe uma opção: ").strip()
 
@@ -313,6 +336,8 @@ def main_menu():
             option_analyze_dataset()
         elif escolha == "3":
             option_crossover_tests()
+        elif escolha == "4":
+            option_select_model()
         elif escolha == "0":
             print("A sair...")
             break
