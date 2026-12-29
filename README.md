@@ -58,6 +58,8 @@ O prompt **zero-shot** contém instruções e definições das categorias, sem e
 
 A opção de análise lê `data/test.jsonl`, com 7 600 registos e quatro categorias equilibradas. O programa usa a coluna `description` como texto da notícia e converte o rótulo original do AG News para as categorias apresentadas acima. O dataset está em inglês; a aplicação não usa `data/train.jsonl`.
 
+Fonte e referência do dataset: [AG News Dataset (Hugging Face)](https://huggingface.co/datasets/sh0416/ag_news).
+
 ## Avaliação e dependências
 
 As matrizes de confusão são calculadas com `pandas.crosstab`; o projeto não depende do scikit-learn. O tempo apresentado é o decorrido em cada pedido ao Ollama, incluindo a latência do serviço local.
