@@ -6,6 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 import requests
 import pandas as pd
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+)
 
 # Configuração da ligação ao Ollama e localização dos dados locais.
 OLLAMA_URL = "http://localhost:11434/api/generate"
@@ -13,6 +20,7 @@ MODEL_NAME = "llama3.2:3b"
 AVAILABLE_MODELS = ["llama3.2:3b", "llama3.1:8b", "qwen2.5:7b"]
 ACTIVE_MODELS = AVAILABLE_MODELS.copy()
 JSONL_PATH = os.path.join("data", "test.jsonl")
+FIGURES_DIR = "figuras"
 
 # Categorias que o modelo deve utilizar em todas as classificações.
 CATEGORIES = ["Economia", "Desporto", "Sci/Tech", "Mundo"]
@@ -96,11 +104,30 @@ CROSSOVER_CASES = [
         "tema_esperado": "Mundo",
         "texto": "Agências espaciais de vários países assinaram tratado internacional sobre regulação de satélites em órbita.",
     },
+    {
+        "cruzamento": "Sci/Tech vs. Desporto",
+        "tema_esperado": "Sci/Tech",
+        "texto": "Investigadores desenvolveram um sensor vestível que mede a hidratação dos atletas em tempo real e valida os dados com um novo algoritmo de IA.",
+    },
+    {
+        "cruzamento": "Sci/Tech vs. Economia",
+        "tema_esperado": "Sci/Tech",
+        "texto": "Uma empresa apresentou uma bateria de sódio de carregamento rápido, resultado de uma nova investigação sobre materiais para armazenamento de energia.",
+    },
+    {
+        "cruzamento": "Sci/Tech vs. Mundo",
+        "tema_esperado": "Sci/Tech",
+        "texto": "Cientistas criaram uma rede de sensores submarinos para medir a temperatura dos oceanos e estudar alterações climáticas.",
+    },
 ]
 
 
 def print_pretty_table(df: pd.DataFrame, text_col: str = "Noticia", line_width: int = 38):
-    """Mostra o texto completo em múltiplas linhas e separa cada registo com linhas horizontais."""
+    """Formata uma cópia do DataFrame como tabela e quebra textos longos em várias linhas.
+
+    Usa ``tabulate`` quando disponível e recorre à apresentação textual do pandas
+    se essa biblioteca não estiver instalada.
+    """
     # Copia o DataFrame para não alterar os dados originais ao formatar o texto.
     view_df = df.copy()
     if text_col in view_df.columns:
@@ -133,19 +160,15 @@ def print_combined_confusion_matrix(
     results: pd.DataFrame,
     title: str = "Matriz de confusão comparativa",
 ) -> None:
-    """Mostra as matrizes dos modelos lado a lado, agrupadas por modelo."""
-    matrix = pd.crosstab(
-        results["Tema_Real"],
-        [results["Modelo"], results["Modelo_Escolheu"]],
-    ).reindex(
-        index=CATEGORIES,
-        columns=pd.MultiIndex.from_product([ACTIVE_MODELS, CATEGORIES]),
-        fill_value=0,
-    )
+    """Apresenta lado a lado as matrizes, com temas reais nas linhas e previstos nas colunas.
+
+    Inclui uma secção de colunas por modelo ativo e separadores entre os modelos.
+    """
+    matrices = build_model_confusion_matrices(results)
     display_parts = []
     display_columns = []
     for model_index, model in enumerate(ACTIVE_MODELS):
-        display_parts.append(matrix[model])
+        display_parts.append(matrices[model])
         display_columns.extend((model, category) for category in CATEGORIES)
         if model_index < len(ACTIVE_MODELS) - 1:
             display_parts.append(
@@ -163,8 +186,212 @@ def print_combined_confusion_matrix(
     print(display_matrix.to_string())
 
 
+def build_model_confusion_matrices(
+    results: pd.DataFrame,
+) -> dict[str, pd.DataFrame]:
+    """Calcula uma matriz de confusão por modelo ativo usando as categorias fixas.
+
+    Espera que ``results`` contenha ``Modelo``, ``Tema_Real`` e
+    ``Modelo_Escolheu``; devolve cada matriz num DataFrame indexado por categoria.
+    """
+    matrices = {}
+    for model in ACTIVE_MODELS:
+        model_results = results[results["Modelo"] == model]
+        matrix = confusion_matrix(
+            model_results["Tema_Real"],
+            model_results["Modelo_Escolheu"],
+            labels=CATEGORIES,
+        )
+        matrices[model] = pd.DataFrame(
+            matrix,
+            index=CATEGORIES,
+            columns=CATEGORIES,
+        )
+    return matrices
+
+
+def calculate_classification_metrics(
+    actual: pd.Series,
+    predicted: pd.Series,
+) -> dict[str, float]:
+    """Calcula acurácia, precisão macro, recall macro e F1 macro.
+
+    As métricas macro consideram sempre as quatro categorias e atribuem zero
+    quando uma categoria não tem previsões relevantes.
+    """
+    return {
+        "accuracy": accuracy_score(actual, predicted),
+        "precision": precision_score(
+            actual,
+            predicted,
+            labels=CATEGORIES,
+            average="macro",
+            zero_division=0,
+        ),
+        "recall": recall_score(
+            actual,
+            predicted,
+            labels=CATEGORIES,
+            average="macro",
+            zero_division=0,
+        ),
+        "f1": f1_score(
+            actual,
+            predicted,
+            labels=CATEGORIES,
+            average="macro",
+            zero_division=0,
+        ),
+    }
+
+
+def save_confusion_matrix_heatmap(
+    results: pd.DataFrame,
+    output_path: str,
+    title: str,
+) -> None:
+    """Gera e guarda um heatmap de matriz de confusão para cada modelo ativo.
+
+    Todos os painéis partilham a mesma escala de cores e mostram as contagens
+    nas células; ``output_path`` indica o ficheiro PNG a criar.
+    """
+    import matplotlib.pyplot as plt
+
+    matrices = build_model_confusion_matrices(results)
+    model_count = len(ACTIVE_MODELS)
+    column_count = min(model_count, 2)
+    row_count = (model_count + column_count - 1) // column_count
+    figure, axes = plt.subplots(
+        row_count,
+        column_count,
+        figsize=(5 * column_count, 4.5 * row_count),
+        squeeze=False,
+    )
+    max_count = max(
+        1,
+        max(int(matrix.to_numpy().max()) for matrix in matrices.values()),
+    )
+
+    for model_index, model in enumerate(ACTIVE_MODELS):
+        axis = axes.flat[model_index]
+        matrix = matrices[model].to_numpy()
+        image = axis.imshow(matrix, cmap="Blues", vmin=0, vmax=max_count)
+        axis.set_title(model)
+        axis.set_xticks(range(len(CATEGORIES)))
+        axis.set_xticklabels(CATEGORIES, rotation=35, ha="right")
+        axis.set_yticks(range(len(CATEGORIES)))
+        axis.set_yticklabels(CATEGORIES)
+        axis.set_xlabel("Tema previsto")
+        axis.set_ylabel("Tema real")
+
+        for row_index in range(len(CATEGORIES)):
+            for column_index in range(len(CATEGORIES)):
+                count = int(matrix[row_index, column_index])
+                axis.text(
+                    column_index,
+                    row_index,
+                    str(count),
+                    ha="center",
+                    va="center",
+                    color="white" if count > max_count / 2 else "#1f2937",
+                    fontweight="bold" if row_index == column_index else "normal",
+                )
+
+    for unused_axis in list(axes.flat)[model_count:]:
+        unused_axis.set_visible(False)
+
+    figure.suptitle(title)
+    colorbar_axis = figure.add_axes((0.9, 0.3, 0.02, 0.4))
+    figure.colorbar(image, cax=colorbar_axis, label="Número de notícias")
+    figure.subplots_adjust(
+        left=0.13,
+        right=0.85,
+        bottom=0.16,
+        top=0.88,
+        hspace=0.4,
+        wspace=0.35,
+    )
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    figure.savefig(output_path, dpi=220, bbox_inches="tight")
+    plt.close(figure)
+    print(f"Heatmap guardado em '{output_path}'.")
+
+
+def save_prompt_metrics_chart(results: pd.DataFrame, output_path: str) -> None:
+    """Gera um gráfico comparativo das métricas dos prompts zero-shot e few-shot.
+
+    Cria painéis para acurácia, precisão macro, recall macro e F1 macro e guarda
+    o gráfico no caminho indicado por ``output_path``.
+    """
+    import matplotlib.pyplot as plt
+
+    metrics_to_plot = [
+        ("accuracy", "Acurácia"),
+        ("precision", "Precisão macro"),
+        ("recall", "Recall macro"),
+        ("f1", "F1 macro"),
+    ]
+    figure, axes = plt.subplots(2, 2, figsize=(11, 8), squeeze=False)
+    positions = list(range(len(ACTIVE_MODELS)))
+    bar_width = 0.36
+    variants = [
+        ("zero-shot", -bar_width / 2),
+        ("few-shot", bar_width / 2),
+    ]
+
+    for axis, (metric_name, title) in zip(axes.flat, metrics_to_plot):
+        for prompt_variant, offset in variants:
+            values = []
+            for model in ACTIVE_MODELS:
+                subset = results[
+                    (results["Prompt"] == prompt_variant)
+                    & (results["Modelo"] == model)
+                ]
+                metrics = calculate_classification_metrics(
+                    subset["Tema_Real"],
+                    subset["Modelo_Escolheu"],
+                )
+                values.append(metrics[metric_name])
+
+            bars = axis.bar(
+                [position + offset for position in positions],
+                values,
+                width=bar_width,
+                label=prompt_variant,
+            )
+            axis.bar_label(
+                bars,
+                labels=[f"{value:.0%}" for value in values],
+                padding=2,
+                fontsize=8,
+            )
+
+        axis.set_title(title)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(ACTIVE_MODELS, rotation=20, ha="right")
+        axis.set_ylim(0, 1.15)
+        axis.grid(axis="y", alpha=0.25)
+        axis.set_axisbelow(True)
+
+    figure.suptitle("Comparação de métricas: zero-shot vs few-shot", y=0.99)
+    figure.legend(
+        *axes.flat[0].get_legend_handles_labels(),
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.95),
+        ncol=2,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.88))
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    figure.savefig(output_path, dpi=220, bbox_inches="tight")
+    plt.close(figure)
+    print(f"Gráfico de métricas guardado em '{output_path}'.")
+
+
 def prompt_expected_category() -> Optional[str]:
-    """Pede o tema real para avaliar uma notícia introduzida manualmente."""
+    """Pede ao utilizador a categoria real da notícia ou permite saltar a matriz.
+
+    Devolve uma categoria permitida ou ``None`` quando o utilizador escolhe saltar.
+    """
     print("\nQual é o tema real da notícia?")
     for index, category in enumerate(CATEGORIES, start=1):
         print(f"{index} - {category}")
@@ -180,7 +407,11 @@ def prompt_expected_category() -> Optional[str]:
 
 
 def normalize_category(raw_text: str) -> str:
-    """Garante sempre UMA única categoria válida (nunca devolve duas)."""
+    """Converte a resposta textual numa categoria oficial única.
+
+    Aceita nomes e sinónimos conhecidos; se não reconhecer a resposta, usa
+    ``Mundo`` como categoria de reserva.
+    """
     # Texto vazio não fornece contexto suficiente, pelo que recebe a categoria de segurança "Mundo".
     if not raw_text:
         return "Mundo"
@@ -204,7 +435,11 @@ def normalize_category(raw_text: str) -> str:
 
 
 def build_classification_prompt(news_text: str, prompt_variant: str) -> str:
-    """Constrói o prompt base ou acrescenta demonstrações para few-shot."""
+    """Constrói o prompt de classificação e opcionalmente acrescenta exemplos few-shot.
+
+    ``prompt_variant`` tem de ser ``zero-shot`` ou ``few-shot``; outros valores
+    provocam ``ValueError``.
+    """
     prompt = """Analisa o tema principal da notícia abaixo e classifica-a numa única categoria:
 - Economia: assuntos financeiros, mercados, empresas, empregos, inflação ou política económica.
 - Desporto: acontecimentos desportivos, competições, clubes, atletas ou resultados.
@@ -236,6 +471,11 @@ def ask_ollama(
     model: Optional[str] = None,
     prompt_variant: str = "zero-shot",
 ) -> dict:
+    """Envia uma notícia para um modelo Ollama e normaliza a resposta recebida.
+
+    Devolve a categoria, o texto bruto, a validade do formato e o tempo da
+    chamada. Se o pedido falhar, conserva a descrição do erro na resposta bruta.
+    """
     if model is None:
         model = MODEL_NAME
 
@@ -283,7 +523,11 @@ def ask_all_models(
     news_text: str,
     prompt_variant: str = "zero-shot",
 ) -> dict[str, dict]:
-    """Envia a mesma notícia e variante de prompt aos modelos ativos em paralelo."""
+    """Classifica uma notícia em paralelo com todos os modelos ativos.
+
+    Devolve um dicionário indexado pelo nome do modelo, com o resultado de cada
+    chamada a ``ask_ollama``.
+    """
     with ThreadPoolExecutor(max_workers=len(ACTIVE_MODELS)) as executor:
         futures = {
             model: executor.submit(ask_ollama, news_text, model, prompt_variant)
@@ -293,7 +537,12 @@ def ask_all_models(
 
 
 def load_agnews_sample(n: int = 10, random_sample: bool = True) -> pd.DataFrame:
-    """Carrega n notícias do AG News (data/test.jsonl), aleatórias por defeito."""
+    """Carrega uma amostra do AG News e converte os rótulos para as categorias locais.
+
+    Escolhe ``n`` linhas aleatórias por defeito ou as primeiras linhas quando
+    ``random_sample`` é falso; devolve texto e tema real, ou um DataFrame vazio
+    se o ficheiro não existir.
+    """
     # Se o ficheiro não existir, devolve um DataFrame vazio em vez de interromper o programa.
     if not os.path.exists(JSONL_PATH):
         return pd.DataFrame()
@@ -320,6 +569,7 @@ def load_agnews_sample(n: int = 10, random_sample: bool = True) -> pd.DataFrame:
 
 
 def option_insert_news():
+    """Executa a classificação manual e, se indicado, compara com o tema real."""
     # Apresenta o modo de classificação de uma notícia fornecida pelo utilizador.
     print("\n=== Inserir Notícia Manualmente ===")
     # Solicita o texto e remove espaços vazios antes e depois.
@@ -362,7 +612,7 @@ def option_insert_news():
 
 
 def option_select_active_models():
-    """Permite escolher quais modelos disponíveis serão usados nas classificações."""
+    """Permite selecionar os modelos disponíveis para as análises seguintes."""
     print("\n=== Definir Modelos Ativos ===")
     for index, model in enumerate(AVAILABLE_MODELS, start=1):
         status = "ativo" if model in ACTIVE_MODELS else "inativo"
@@ -392,6 +642,7 @@ def option_select_active_models():
 
 
 def option_analyze_dataset():
+    """Avalia uma amostra aleatória do AG News e apresenta métricas e matriz."""
     # Apresenta o modo de avaliação automática numa amostra do AG News.
     print("\n=== Analisar Dataset AG News (Amostra Aleatória) ===")
     # Impede a análise se o ficheiro de dados não estiver disponível.
@@ -423,16 +674,33 @@ def option_analyze_dataset():
     out_df = pd.DataFrame(rows)
     print()
     print_pretty_table(out_df, text_col="Noticia", line_width=38)
-    # Mostra uma taxa de acerto separada para cada modelo.
-    print(f"\nTaxa de acerto por modelo ({n} notícias aleatórias):")
+    # Mostra métricas macro separadas para cada modelo.
+    print(f"\nMétricas por modelo ({len(ag_df)} notícias aleatórias):")
     for model in ACTIVE_MODELS:
         model_df = out_df[out_df["Modelo"] == model]
-        print(f"- {model}: {model_df['Acertou'].mean():.2%}")
+        metrics = calculate_classification_metrics(
+            model_df["Tema_Real"],
+            model_df["Modelo_Escolheu"],
+        )
+        print(
+            f"- {model}: acerto {metrics['accuracy']:.2%}"
+            f" | precisão macro {metrics['precision']:.2%}"
+            f" | recall macro {metrics['recall']:.2%}"
+            f" | F1 macro {metrics['f1']:.2%}"
+        )
     print_combined_confusion_matrix(out_df)
+    save_confusion_matrix_heatmap(
+        out_df,
+        os.path.join(FIGURES_DIR, "matriz_confusao_agnews.png"),
+        "Matriz de confusão - AG News",
+    )
 
 
 def option_compare_prompt_variants():
-    """Compara zero-shot e few-shot sobre a mesma amostra e modelos."""
+    """Compara zero-shot e few-shot nos mesmos textos e modelos ativos.
+
+    Apresenta métricas e matrizes por variante e guarda os respetivos gráficos.
+    """
     print("\n=== Comparar Prompts Zero-shot vs Few-shot ===")
     if not os.path.exists(JSONL_PATH):
         print(f"Ficheiro '{JSONL_PATH}' não encontrado.")
@@ -468,10 +736,17 @@ def option_compare_prompt_variants():
                 (results["Prompt"] == prompt_variant)
                 & (results["Modelo"] == model)
             ]
+            metrics = calculate_classification_metrics(
+                subset["Tema_Real"],
+                subset["Modelo_Escolheu"],
+            )
             summary_rows.append({
                 "Prompt": prompt_variant,
                 "Modelo": model,
-                "Taxa de acerto": f"{subset['Acertou'].mean():.2%}",
+                "Taxa de acerto": f"{metrics['accuracy']:.2%}",
+                "Precisão macro": f"{metrics['precision']:.2%}",
+                "Recall macro": f"{metrics['recall']:.2%}",
+                "F1 macro": f"{metrics['f1']:.2%}",
                 "Tempo médio (s)": f"{subset['Tempo_s'].mean():.3f}",
                 "Respostas válidas": f"{subset['Formato_Limpo'].mean():.2%}",
             })
@@ -479,14 +754,24 @@ def option_compare_prompt_variants():
     print("\nResumo da comparação:")
     print_pretty_table(pd.DataFrame(summary_rows), text_col="Noticia")
     for prompt_variant in PROMPT_VARIANTS:
+        variant_results = results[results["Prompt"] == prompt_variant]
         print_combined_confusion_matrix(
-            results[results["Prompt"] == prompt_variant],
+            variant_results,
             title=f"Matriz de confusão - {prompt_variant}",
         )
+        save_confusion_matrix_heatmap(
+            variant_results,
+            os.path.join(FIGURES_DIR, f"matriz_confusao_{prompt_variant}.png"),
+            f"Matriz de confusão - {prompt_variant}",
+        )
+    save_prompt_metrics_chart(
+        results,
+        os.path.join(FIGURES_DIR, "metricas_zero_few_shot.png"),
+    )
 
 
 def option_crossover_tests():
-    # Apresenta o modo de teste para casos com dois temas potencialmente relevantes.
+    """Avalia os casos sintéticos de cruzamento e guarda a matriz comparativa."""
     print("\n=== Verificação de Cruzamento de Temas (Exemplos Sintéticos) ===")
     rows = []
     # Envia cada caso sintético aos dois modelos e compara as categorias escolhidas.
@@ -511,18 +796,30 @@ def option_crossover_tests():
     print("\nResultado por modelo:")
     for model in ACTIVE_MODELS:
         model_df = df[df["Modelo"] == model]
+        metrics = calculate_classification_metrics(
+            model_df["Esperado"],
+            model_df["Modelo_Escolheu"],
+        )
         print(
-            f"- {model}: taxa de coincidência {model_df['Coincide'].mean():.2%}"
+            f"- {model}: acerto {metrics['accuracy']:.2%}"
+            f" | precisão macro {metrics['precision']:.2%}"
+            f" | recall macro {metrics['recall']:.2%}"
+            f" | F1 macro {metrics['f1']:.2%}"
             f" | tempo médio {model_df['Tempo_s'].mean():.3f}s"
         )
     print_combined_confusion_matrix(
         df.rename(columns={"Esperado": "Tema_Real"}),
         title="Matriz de confusão comparativa - testes de cruzamento",
     )
+    save_confusion_matrix_heatmap(
+        df.rename(columns={"Esperado": "Tema_Real"}),
+        os.path.join(FIGURES_DIR, "matriz_confusao_cruzamentos.png"),
+        "Matriz de confusão - testes sintéticos",
+    )
 
 
 def main_menu():
-    # Mantém o menu ativo até o utilizador escolher sair.
+    """Apresenta o menu principal e encaminha cada escolha para a opção correspondente."""
     while True:
         print("\n==============================")
         print("       MENU PRINCIPAL         ")
